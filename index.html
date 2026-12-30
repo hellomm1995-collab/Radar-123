@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>আর্ডুইনো রাডার</title>
+<style>
+:root { color-scheme: light; --bg:#eef4f6; --ink:#0c2430; }
+@media (prefers-color-scheme: dark) { :root { color-scheme: dark; --bg:#061219; --ink:#d5f1f4; } }
+body { margin:0; padding:16px; background:var(--bg); color:var(--ink); font-family:system-ui,sans-serif; text-align:center; }
+button { font:inherit; padding:8px 18px; margin:4px; cursor:pointer; }
+canvas { display:block; width:100%; max-width:960px; margin:12px auto; background:#04222b; border-radius:12px; }
+#info { font-size:1.3rem; }
+</style>
+</head>
+<body>
+<h1>আর্ডুইনো রাডার</h1>
+<button id="connect">ন্যানো কানেক্ট করুন</button>
+<button id="flip">দিক উল্টান</button>
+<p id="status">বোতাম চেপে ন্যানোর পোর্ট বেছে নিন।</p>
+<div id="info">কোণ: – | দূরত্ব: –</div>
+<canvas id="radar" width="960" height="520"></canvas>
+
+<script>
+const LOCK_CM = 60, MAX_CM = 200, MAX_ANGLE = 160;
+const canvas = document.getElementById('radar');
+const g = canvas.getContext('2d');
+const statusEl = document.getElementById('status');
+const info = document.getElementById('info');
+const cx = 480, cy = 490, R = 450;
+let angle = 0, flipped = false;
+const hits = new Map();   // কোণ -> {d, time}
+
+function point(a, r) {
+  const rad = (flipped ? 180 - a : a) * Math.PI / 180;
+  return [cx + r * Math.cos(rad), cy - r * Math.sin(rad)];
+}
+
+function line(a) {
+  g.beginPath();
+  g.moveTo(cx, cy);
+  g.lineTo(...point(a, R));
+  g.stroke();
+}
+
+function draw() {
+  g.clearRect(0, 0, canvas.width, canvas.height);
+  g.lineWidth = 1;
+  g.strokeStyle = '#1d6f73';
+  g.fillStyle = '#8fd8d2';
+  g.font = '16px system-ui';
+  for (let cm = 50; cm <= MAX_CM; cm += 50) {
+    const r = R * cm / MAX_CM;
+    g.beginPath();
+    g.arc(cx, cy, r, Math.PI, 2 * Math.PI);
+    g.stroke();
+    g.fillText(cm + ' cm', cx + r - 50, cy + 20);
+  }
+  for (let a = 0; a <= 180; a += 30) line(a);
+
+  const now = Date.now();
+  for (const [a, h] of hits) {
+    const age = (now - h.time) / 6000;
+    if (age > 1) { hits.delete(a); continue; }
+    g.globalAlpha = 1 - age;
+    g.fillStyle = h.d <= LOCK_CM ? '#ff4d4d' : '#ffc857';
+    g.beginPath();
+    g.arc(...point(a, R * h.d / MAX_CM), 7, 0, 2 * Math.PI);
+    g.fill();
+  }
+  g.globalAlpha = 1;
+
+  g.lineWidth = 3;
+  g.strokeStyle = '#5dffb0';
+  line(angle);
+  requestAnimationFrame(draw);
+}
+
+function handle(text) {
+  const m = text.trim().match(/^(\d+),(\d+(?:\.\d+)?)$/);
+  if (!m) return;
+  const a = Number(m[1]), d = Number(m[2]);
+  if (a > MAX_ANGLE) return;
+  angle = a;
+  if (d > 0 && d <= MAX_CM) hits.set(a, { d, time: Date.now() });
+  else hits.delete(a);
+  const near = d > 0 && d <= LOCK_CM;
+  info.textContent = 'কোণ: ' + a + '° | দূরত্ব: ' +
+    (d > 0 ? d.toFixed(1) + ' cm' : 'কিছু নেই') + (near ? ' | কাছে বস্তু!' : '');
+}
+
+document.getElementById('flip').onclick = () => { flipped = !flipped; };
+
+document.getElementById('connect').onclick = async (e) => {
+  if (!('serial' in navigator)) {
+    statusEl.textContent = 'এই ব্রাউজারে হবে না। কম্পিউটারের Google Chrome ব্যবহার করুন।';
+    return;
+  }
+  const button = e.target;
+  let port;
+  try {
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 9600 });
+  } catch (err) {
+    statusEl.textContent = 'কানেক্ট হয়নি। Arduino Serial Monitor বন্ধ করে আবার চেষ্টা করুন। (' + err.message + ')';
+    return;
+  }
+  button.disabled = true;
+  statusEl.textContent = 'কানেক্ট হয়েছে। ডেটা আসার অপেক্ষা…';
+  const decoder = new TextDecoder();
+  const reader = port.readable.getReader();
+  let buffer = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop();
+      lines.forEach(handle);
+      statusEl.textContent = 'ডেটা আসছে।';
+    }
+  } catch (err) {
+    statusEl.textContent = 'সংযোগ কেটে গেছে। কেবল দেখে আবার কানেক্ট করুন।';
+  } finally {
+    reader.releaseLock();
+    await port.close().catch(() => {});
+    button.disabled = false;
+  }
+};
+
+draw();
+</script>
+</body>
+</html>
